@@ -445,23 +445,6 @@ with st.sidebar:
         neg = len(recent) - pos
         st.caption(f"Feedback: {pos} 👍 / {neg} 👎")
 
-    # ── Help (at the very bottom) ─────────────────────────────────────────
-    st.markdown("---")
-    with st.expander("Help", expanded=False):
-        st.markdown("""
-**Example messages:**
-- *"What is the abandonment schema?"*
-- *"I feel like nobody really cares about me"*
-- *"Give me an exercise for emotional deprivation"*
-- *"Do you remember what we talked about last time?"*
-
-**Tips:**
-- Write in any language — I'll respond in yours
-- Use 👍/👎 to rate responses — I learn from feedback
-- Open **Settings** to switch models or personality
-- Open **Tools** to enable/disable agent capabilities
-        """)
-
 
 # ── MAIN CHAT ────────────────────────────────────────────────────────────────
 st.markdown('<div class="app-title">🧠 Schema Therapy Agent</div>', unsafe_allow_html=True)
@@ -476,23 +459,6 @@ st.markdown(
 msg_count = len([m for m in st.session_state.messages if m["role"] == "user"])
 if msg_count >= MAX_MESSAGES_SESSION:
     st.warning(f"You've sent {msg_count} messages. Consider saving and starting a new session.")
-
-# ── Suggested prompts (shown only before first user message) ─────────────
-user_msgs = [m for m in st.session_state.messages if m["role"] == "user"]
-if not user_msgs:
-    st.markdown("##### Try asking:")
-    prompt_cols = st.columns(2)
-    suggested = [
-        "What is the abandonment schema?",
-        "I feel like nobody really cares about me",
-        "Give me an exercise for emotional deprivation",
-        "Can you share an inspiring quote?",
-    ]
-    for idx, prompt_text in enumerate(suggested):
-        with prompt_cols[idx % 2]:
-            if st.button(prompt_text, key=f"suggested_{idx}", use_container_width=True):
-                st.session_state._suggested_prompt = prompt_text
-                st.rerun()
 
 # Welcome message
 if not st.session_state.messages:
@@ -540,6 +506,23 @@ for i, msg in enumerate(st.session_state.messages):
                         save_feedback_entry(i, rating, msg.get("content", "")[:300])
                         st.session_state[saved_key] = True
 
+# ── Suggested prompts (shown BELOW welcome message, only before first user message) ─────
+user_msgs = [m for m in st.session_state.messages if m["role"] == "user"]
+if not user_msgs:
+    st.markdown("##### Try asking:")
+    prompt_cols = st.columns(2)
+    suggested = [
+        "What is the abandonment schema?",
+        "I feel like nobody really cares about me",
+        "Give me an exercise for emotional deprivation",
+        "Can you share an inspiring quote?",
+    ]
+    for idx, prompt_text in enumerate(suggested):
+        with prompt_cols[idx % 2]:
+            if st.button(prompt_text, key=f"suggested_{idx}", use_container_width=True):
+                st.session_state._suggested_prompt = prompt_text
+                st.rerun()
+
 
 # ── Input handling ────────────────────────────────────────────────────────────
 if not book_is_loaded():
@@ -574,8 +557,9 @@ if user_input and user_input.strip():
     # Update rate-limit timestamp immediately (before processing) to block rapid re-submissions
     st.session_state.last_message_time = datetime.now()
 
-    # Add language instruction to the user message so the agent responds in the right language
-    detected_lang = detect_language(user_text)
+    # Add language instruction to the user message so the agent responds in the right language.
+    # Pass conversation history so short replies like "A" or "ok" inherit the conversation's language.
+    detected_lang = detect_language(user_text, conversation_history=st.session_state.messages)
     lang_suffix = (
         f"\n\n[SYSTEM NOTE — not visible to the user: "
         f"The user's message is in {detected_lang}. "

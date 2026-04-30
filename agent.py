@@ -104,43 +104,93 @@ def build_system_prompt(personality: str = "warm") -> str:
 
 # ── Language detection ────────────────────────────────────────────────────────
 
-def detect_language(text: str) -> str:
-    """Detect language of user message with Lithuanian-first heuristics."""
-    # Lithuanian special characters are reliable
+_LT_WORDS = {
+    "aš", "jis", "ji", "mes", "jūs", "yra", "buvo", "kaip", "ką",
+    "labai", "taip", "dėl", "noriu", "galiu", "žinau", "kodėl",
+    "ar", "prisimeni", "kokia", "mano", "spalva", "kas", "apie",
+    "kada", "kuris", "kuri", "jeigu", "nes", "bet", "arba",
+    "norėčiau", "gali", "negali", "nežinau", "suprantu", "jaučiu",
+    "jaučiuosi", "manau", "galvoju", "sakau", "klausiu",
+}
+
+# Common English function/content words. langdetect is unreliable on short English
+# text (e.g. "give me supportive quote" gets flagged as French/Italian), so we
+# pre-empt with this lexical check before falling through to langdetect.
+_EN_WORDS = {
+    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
+    "i", "you", "he", "she", "it", "we", "they", "me", "my", "your",
+    "his", "her", "its", "our", "their", "this", "that", "these", "those",
+    "and", "or", "but", "if", "because", "so", "as", "of", "at", "by",
+    "for", "with", "about", "to", "from", "in", "on", "out", "up", "down",
+    "what", "which", "who", "when", "where", "why", "how", "do", "does",
+    "did", "have", "has", "had", "can", "could", "will", "would", "should",
+    "may", "might", "must", "shall", "give", "tell", "show", "ask",
+    "want", "need", "feel", "think", "know", "see", "hello", "hi",
+    "thanks", "thank", "yes", "no", "ok", "okay", "please", "sorry",
+    "remember", "again", "still", "just", "really", "very",
+}
+
+_LANG_NAMES = {
+    "lt": "Lithuanian", "en": "English", "de": "German",
+    "fr": "French", "es": "Spanish", "it": "Italian",
+    "pl": "Polish", "ru": "Russian", "pt": "Portuguese",
+    "nl": "Dutch", "sv": "Swedish", "no": "Norwegian",
+    "da": "Danish", "fi": "Finnish", "lv": "Latvian",
+    "et": "Estonian", "uk": "Ukrainian", "cs": "Czech",
+}
+
+
+def _detect_one(text: str) -> str | None:
+    """Detect language of a single message. Returns None if too short / unreliable."""
+    # Lithuanian special characters → unambiguously Lithuanian
     if any(c in "ąčęėįšųūžĄČĘĖĮŠŲŪŽ" for c in text):
         return "Lithuanian"
 
-    lt_words = {
-        "aš", "jis", "ji", "mes", "jūs", "yra", "buvo", "kaip", "ką",
-        "labai", "taip", "dėl", "noriu", "galiu", "žinau", "kodėl",
-        "ar", "prisimeni", "kokia", "mano", "spalva", "kas", "apie",
-        "kada", "kuris", "kuri", "jeigu", "nes", "bet", "arba",
-        "norėčiau", "gali", "negali", "nežinau", "suprantu", "jaučiu",
-        "jaučiuosi", "manau", "galvoju", "sakau", "klausiu",
-    }
-    words = set(text.lower().replace("?", "").replace(".", "").replace(",", "").split())
-    if len(words & lt_words) >= 1:
+    words = set(text.lower().replace("?", "").replace(".", "").replace(",", "").replace("!", "").split())
+
+    # Lithuanian function/content words → Lithuanian
+    if len(words & _LT_WORDS) >= 1:
         return "Lithuanian"
 
-    # Short messages (< 4 words) are unreliable for langdetect — default to English
-    # "Hi", "Hello", "Thanks", "Ok" etc. were being misdetected as Dutch, Malay, etc.
-    if len(words) < 4:
+    # English function/content words → English (covers short English where
+    # langdetect is unreliable, e.g. "give me supportive quote" misdetected as French)
+    if len(words & _EN_WORDS) >= 2:
         return "English"
+
+    # Too short for reliable langdetect
+    if len(words) < 6:
+        return None
 
     try:
         from langdetect import detect
         code = detect(text)
-        lang_names = {
-            "lt": "Lithuanian", "en": "English", "de": "German",
-            "fr": "French", "es": "Spanish", "it": "Italian",
-            "pl": "Polish", "ru": "Russian", "pt": "Portuguese",
-            "nl": "Dutch", "sv": "Swedish", "no": "Norwegian",
-            "da": "Danish", "fi": "Finnish", "lv": "Latvian",
-            "et": "Estonian", "uk": "Ukrainian", "cs": "Czech",
-        }
-        return lang_names.get(code, "English")
+        return _LANG_NAMES.get(code, "English")
     except Exception:
-        return "English"
+        return None
+
+
+def detect_language(text: str, conversation_history: list | None = None) -> str:
+    """Detect language of the current message.
+
+    If the current message is too short to detect reliably (e.g. "A", "ok", "yes"),
+    fall back to the language of the most recent prior user message that WAS
+    detectable. This prevents single-letter replies from breaking conversation
+    language when the user has clearly been writing in another language.
+    """
+    direct = _detect_one(text)
+    if direct is not None:
+        return direct
+
+    # Current message is too short — look back at conversation history
+    if conversation_history:
+        for msg in reversed(conversation_history):
+            if msg.get("role") == "user":
+                prev = _detect_one(msg.get("content", ""))
+                if prev is not None:
+                    return prev
+
+    # No reliable signal anywhere — default to English
+    return "English"
 
 
 # ── Agent factory ─────────────────────────────────────────────────────────────

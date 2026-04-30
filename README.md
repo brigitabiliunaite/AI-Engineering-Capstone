@@ -1,4 +1,4 @@
-# Schema Therapy Agent — Sprint 3
+# Schema Therapy Agent
 
 ## Problem Definition
 
@@ -235,3 +235,15 @@ The agent is NOT a simple reflex agent (no memory) or a fixed pipeline (predeter
 - **Cloud deployment**: containerise with Docker, deploy to Railway or Render
 - **RAGAs evaluation**: objectively measure retrieval quality
 - **Fine-tuning**: train a specialised model on schema therapy Q&A pairs
+
+---
+
+## Ethical Considerations
+
+- **Not a therapist replacement** — This app provides educational schema therapy information, not professional therapy. Users should seek a licensed therapist for clinical needs. The app cannot diagnose, treat, or replace human therapeutic support.
+- **Data privacy** — All conversations are stored locally on the user's machine. No personal data is collected, tracked, or shared with third parties. Only the message text is sent to OpenAI/Anthropic APIs for processing, subject to their respective privacy policies.
+- **Hallucination risk** — Like all LLM-based systems, the AI can generate plausible-sounding but incorrect information. Book citations with page numbers are provided so users can verify responses against the original source material.
+- **Prompt injection protection** — Input validation with Unicode normalisation blocks attempts to manipulate the AI's behaviour, preventing misuse of the system.
+- **Bias awareness** — Responses are grounded in specific schema therapy textbooks (Jeffrey Young's model), which may reflect the authors' perspectives and cultural context. The app is not a substitute for diverse therapeutic viewpoints or culturally adapted approaches.
+- **No diagnostic capability** — The app identifies schema patterns for educational and self-exploration purposes only. It does not diagnose mental health conditions and should not be used as a basis for self-diagnosis.
+- **Emotional safety** — Users in crisis should contact professional mental health services. The app includes a focused domain scope (schema therapy only) and declines requests outside its expertise to minimise potential harm.

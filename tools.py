@@ -80,10 +80,19 @@ class GetAffirmationInput(BaseModel):
 
 @tool(args_schema=RetrieveFromBooksInput)
 def retrieve_from_books(query: str) -> str:
-    """Search the schema therapy knowledge base for relevant passages from indexed books.
-    Call this whenever you need to look up schema therapy concepts, modes, schemas,
-    techniques, coping styles, or any clinical information.
-    ALWAYS call this for clinical questions. Skip only for simple greetings or acknowledgements."""
+    """Search the indexed schema therapy textbooks for relevant passages.
+
+    USE FOR:
+    - Educational/factual questions ("what is X schema", "list the modes", "kokios yra schemos")
+    - Grounding clinical claims when the user describes emotional patterns
+    - Building self-assessment statements when guiding diagnostic exploration
+    - Any time you need authoritative content from Young, Klosko, Farrell, Shaw, Reiss, or Skeen
+
+    SKIP FOR:
+    - Greetings, acknowledgements ("hi", "thanks", "ok")
+    - Direct follow-ups where you already have the relevant context
+
+    May be called more than once per turn with different queries if the first round is insufficient."""
     from rag import advanced_retrieve, book_is_loaded
 
     if not book_is_loaded():
@@ -108,9 +117,19 @@ def retrieve_from_books(query: str) -> str:
 
 @tool(args_schema=FindTechniqueInput)
 def find_technique(situation: str) -> str:
-    """Search the schema therapy books for a practical exercise or technique.
-    Call when the user asks for exercises, techniques, or step-by-step practices.
-    Input: brief description of what the client is experiencing."""
+    """Return a practical exercise, technique, OR a diagnostic instrument from the books.
+
+    USE FOR:
+    - Practical exercises / coping techniques the user explicitly asked for
+    - Questionnaires, tests, or diagnostic tools (YSQ, Schema Mode Inventory, "klausimynas", "testas")
+    - Step-by-step practices grounded in the textbooks
+
+    DO NOT USE AS THE FIRST RESPONSE to an emotional disclosure — understand first, then offer.
+
+    The tool itself decides format: short conversational steps for exercises, full structured
+    presentation (all items + scoring) for questionnaires/tests.
+
+    Input: brief description of what the client is experiencing or asked for."""
     if not os.path.exists(VECTORSTORE_PATH) or not os.listdir(VECTORSTORE_PATH):
         return "No books are indexed yet. Add PDFs to data/books/ and restart."
 
@@ -150,9 +169,19 @@ def find_technique(situation: str) -> str:
 
 @tool(args_schema=SearchMemoryInput)
 def search_memory(query: str) -> str:
-    """Search past therapy session notes to find relevant history.
-    Call when the user references the past ('remember', 'last time', 'before',
-    'previous session') or when connecting current themes to earlier patterns."""
+    """Search past saved therapy session notes for cross-session context.
+
+    USE ONLY when the user explicitly references the past:
+    - English: "remember", "last time", "before", "previous session", "you said earlier"
+    - Lithuanian: "prisimeni", "praėjusį kartą", "anksčiau", "praeitą sesiją"
+
+    DO NOT call this for the current session's history — the agent already has that.
+    DO NOT call this on first user message unless the user references the past.
+
+    CRITICAL: when using results, ONLY state facts that appear EXACTLY in the returned text.
+    If asked for specific details (a quote, a name) you cannot find verbatim, say
+    "I can see we discussed [topic] but I don't have the exact details in my notes."
+    NEVER invent or reconstruct past conversation content."""
     try:
         memory_store = _get_memory_store()
         results = memory_store.similarity_search(query, k=8)
@@ -179,9 +208,17 @@ def search_memory(query: str) -> str:
 
 @tool(args_schema=SaveSessionInput)
 def save_session(reason: str) -> str:
-    """Save the current therapy session to disk and embed it into memory.
-    Call when the user says goodbye, wants to save, or asks to end the session.
-    Input: brief reason for saving."""
+    """Save the current session to disk + embed it into long-term memory for future cross-session retrieval.
+
+    Call when:
+    - The user says goodbye, "let's end here", "save this", "išsaugok"
+    - The conversation has reached a natural close
+    - The user explicitly clicks the Save & End sidebar button (the button calls this directly)
+
+    Generates an AI summary, key themes, and a session title. Stores everything as JSON +
+    embeds chunks for later semantic retrieval via search_memory.
+
+    Input: a brief reason for saving (e.g. "user said goodbye", "session complete")."""
     import streamlit as st
 
     messages = st.session_state.get("messages", [])
@@ -274,13 +311,79 @@ def save_session(reason: str) -> str:
 
 # ── Tool 5: get_affirmation (External API) ───────────────────────────────────
 
+def _pick_relevant_quote(quotes: list, theme: str) -> dict | None:
+    """Ask a small LLM to pick the quote most relevant to the theme.
+    Returns None if picking fails or theme is empty — caller falls back to random."""
+    if not theme or not theme.strip() or not quotes:
+        return None
+
+    # Limit to first 30 quotes to keep prompt short and cheap
+    candidates = quotes[:30]
+    numbered = "\n".join(
+        f"{i}. \"{q.get('q', '')[:140]}\" — {q.get('a', 'Unknown')}"
+        for i, q in enumerate(candidates)
+    )
+    prompt = (
+        f"You are picking one inspirational quote for someone who is reflecting on "
+        f"or struggling with: {theme}\n\n"
+        f"From the list below, choose the ONE quote most emotionally relevant to "
+        f"that theme. Return ONLY a single number (0-{len(candidates) - 1}), nothing else.\n\n"
+        f"{numbered}"
+    )
+    try:
+        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, request_timeout=15)
+        resp = _call_llm_with_backoff(llm, prompt)
+        # Extract first integer from response
+        import re as _re
+        match = _re.search(r"\d+", resp.content or "")
+        if match:
+            idx = int(match.group())
+            if 0 <= idx < len(candidates):
+                return candidates[idx]
+    except Exception:
+        return None
+    return None
+
+
 @tool(args_schema=GetAffirmationInput)
 def get_affirmation(theme: str) -> str:
-    """Fetch an inspirational quote for therapeutic encouragement.
-    Call when the client seems discouraged, overwhelmed, or could benefit from
-    an external source of motivation or a positive perspective shift.
-    Use sparingly — at most once per conversation.
-    Input: the emotional theme to address."""
+    """Fetch an external inspirational quote (zenquotes.io API) for therapeutic encouragement.
+
+    Call when the user is clearly discouraged, overwhelmed, or explicitly asks for
+    motivational content. AT MOST ONCE per conversation — overuse feels hollow.
+
+    DO NOT call this in place of empathic listening. If the user is sharing pain,
+    listen first; only offer a quote if it would genuinely add something or if asked.
+
+    Input: a SPECIFIC theme drawn from the conversation (e.g. "fear of abandonment",
+    "self-worth", "letting go", "perfectionism"). Vague inputs like "general" or
+    "life" produce poor matches — use the actual emotional theme being discussed."""
+    # Step 1: try the batch endpoint and pick a theme-relevant quote
+    try:
+        resp = requests.get("https://zenquotes.io/api/quotes", timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        if data and isinstance(data, list) and len(data) > 0:
+            # Try to pick a relevant quote for the theme
+            relevant = _pick_relevant_quote(data, theme)
+            if relevant:
+                return (
+                    f"\"{relevant['q']}\" — {relevant['a']}\n\n"
+                    f"(Source: zenquotes.io — selected for the theme of {theme})\n\n"
+                    f"Reflect on how this connects to what you've been sharing."
+                )
+            # No theme or picking failed — pick random from batch
+            import random
+            quote = random.choice(data)
+            return (
+                f"\"{quote['q']}\" — {quote['a']}\n\n"
+                f"(Source: zenquotes.io — a curated collection of inspirational quotes)\n\n"
+                f"Reflect on how this might connect to your experience."
+            )
+    except Exception:
+        pass
+
+    # Step 2: fallback to /random if batch endpoint fails
     try:
         resp = requests.get("https://zenquotes.io/api/random", timeout=10)
         resp.raise_for_status()
@@ -290,12 +393,12 @@ def get_affirmation(theme: str) -> str:
             return (
                 f"\"{quote['q']}\" — {quote['a']}\n\n"
                 f"(Source: zenquotes.io — a curated collection of inspirational quotes)\n\n"
-                f"Reflect on how this connects to your experience with {theme}."
+                f"Reflect on how this connects to your experience."
             )
     except Exception:
         pass
 
-    # Fallback if API is unreachable
+    # Step 3: offline fallback if API is unreachable
     return (
         f"Take a moment to breathe. Remember: your schemas don't define you. "
         f"You are learning new patterns around {theme}, and that takes courage. "
